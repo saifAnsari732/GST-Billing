@@ -105,6 +105,7 @@
     "dompurify": "^3.4.17",
     "express": "^5.2.1",
     "fflate": "^0.8.3",
+    "firebase": "^13.3.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.577.0",

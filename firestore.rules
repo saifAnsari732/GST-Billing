@@ -1,0 +1,321 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Multi-tenant GST Billing application scoped strictly per user:
+    //
+    // Document: users/{userId}
+    //   - User profile / metadata document.
+    //   - Optional fields: uid (string == userId), email (string <= 254),
+    //     displayName (string <= 120), photoURL (string <= 2048),
+    //     createdAt (timestamp/number/string), updatedAt (timestamp/number/string).
+    //   - Forbidden privilege fields: isAdmin, role, roles, permissions, customClaims.
+    //   - Max top-level keys: 150.
+    //
+    // Subcollections under users/{userId}:
+    //   - bills/{billId}           (invoices, estimates, credit notes, etc.; optional items list <= 500)
+    //   - trash/{billId}           (soft-deleted bills; optional items list <= 500)
+    //   - clients/{clientId}       (customer/party records)
+    //   - products/{productId}     (inventory/service items)
+    //   - receipts/{receiptId}     (payment receipts)
+    //   - expenses/{expenseId}     (business expenses)
+    //   - purchases/{purchaseId}   (purchase bills; optional items list <= 500)
+    //   - purchaseOrders/{poId}    (purchase orders; optional items list <= 500)
+    //   - productions/{prodId}     (manufacturing/BOM production records)
+    //   - recurring/{recId}        (recurring invoice schedules)
+    //   - cashBook/{entryId}       (cash book entries)
+    //   - templates/{tplId}        (invoice/print templates)
+    //   - profiles/{profId}        (business/GSTIN profiles)
+    //   - meta/{key}               (app settings, counters, number series, etc.)
+    //
+    // All subcollection documents:
+    //   - Must be a map with 1..150 top-level keys.
+    //   - Document ID length must be 1..128 characters.
+    //   - If ownership fields (uid, userId, ownerId) are present, they must equal userId.
+    //   - Flexible JSON fields are preserved to support evolving GST/invoice schemas.
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated Firebase user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the tenant path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if document ID is within sensible bounds
+    function isValidDocId(docId) {
+      return docId is string && docId.size() > 0 && docId.size() <= 128;
+    }
+
+    // Validate optional string field if present
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // Validate optional list field size if present
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    // Ensure ownership fields, if present, match the authenticated tenant userId
+    function hasValidOwnershipFields(data, userId) {
+      return (!('uid' in data) || data.uid == userId) &&
+             (!('userId' in data) || data.userId == userId) &&
+             (!('ownerId' in data) || data.ownerId == userId);
+    }
+
+    // Ensure createdAt, if present on existing document, is not altered on update
+    function createdAtUnchanged() {
+      return !('createdAt' in resource.data) ||
+             !('createdAt' in request.resource.data) ||
+             request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    // Ensure client cannot write privileged RBAC fields
+    function hasNoPrivilegeFields(data) {
+      return !('isAdmin' in data) &&
+             !('admin' in data) &&
+             !('role' in data) &&
+             !('roles' in data) &&
+             !('permissions' in data) &&
+             !('customClaims' in data);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserDoc(data, userId) {
+      return data is map &&
+             data.keys().size() > 0 &&
+             data.keys().size() <= 150 &&
+             hasValidOwnershipFields(data, userId) &&
+             hasNoPrivilegeFields(data) &&
+             isValidOptionalString(data, 'email', 3, 254) &&
+             isValidOptionalString(data, 'displayName', 0, 120) &&
+             isValidOptionalString(data, 'photoURL', 0, 2048);
+    }
+
+    function isValidTenantDoc(data, userId) {
+      return data is map &&
+             data.keys().size() > 0 &&
+             data.keys().size() <= 150 &&
+             hasValidOwnershipFields(data, userId) &&
+             isValidOptionalString(data, 'id', 1, 128) &&
+             isValidOptionalString(data, 'name', 0, 300) &&
+             isValidOptionalString(data, 'notes', 0, 20000);
+    }
+
+    function isValidDocumentWithItems(data, userId) {
+      return isValidTenantDoc(data, userId) &&
+             isValidOptionalList(data, 'items', 500);
+    }
+
+    // ===============================================================
+    // Tenant Rules: users/{userId} and explicit subcollections
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidDocId(userId) &&
+                       isValidUserDoc(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+                       isValidUserDoc(request.resource.data, userId) &&
+                       createdAtUnchanged();
+      allow delete: if isOwner(userId);
+
+      // Bills / Invoices
+      match /bills/{billId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(billId) &&
+                         isValidDocumentWithItems(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidDocumentWithItems(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Trashed Bills
+      match /trash/{billId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(billId) &&
+                         isValidDocumentWithItems(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidDocumentWithItems(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Clients / Parties
+      match /clients/{clientId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(clientId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Products / Inventory
+      match /products/{productId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(productId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Payment Receipts
+      match /receipts/{receiptId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(receiptId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Expenses
+      match /expenses/{expenseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(expenseId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Purchase Bills
+      match /purchases/{purchaseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(purchaseId) &&
+                         isValidDocumentWithItems(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidDocumentWithItems(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Purchase Orders
+      match /purchaseOrders/{poId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(poId) &&
+                         isValidDocumentWithItems(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidDocumentWithItems(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Productions / BOM
+      match /productions/{prodId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(prodId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Recurring Invoices
+      match /recurring/{recId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(recId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Cash Book Entries
+      match /cashBook/{entryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(entryId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Invoice / Print Templates
+      match /templates/{tplId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(tplId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // Business / GSTIN Profiles
+      match /profiles/{profId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(profId) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+
+      // App Metadata & Settings
+      match /meta/{key} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidDocId(key) &&
+                         isValidTenantDoc(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidTenantDoc(request.resource.data, userId) &&
+                         createdAtUnchanged();
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny-All Root Rule
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
