@@ -8,7 +8,8 @@ import {
   updateProfile,
   signOut,
 } from 'firebase/auth';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, setDoc, serverTimestamp } from 'firebase/firestore';
+import { seedDemoData } from '../utils/sampleData';
 import {
   ReceiptText,
   Mail,
@@ -56,8 +57,57 @@ function mapFirebaseAuthError(err) {
   }
 }
 
+const ACTIVE_UID_KEY = 'fgsb_active_uid';
+
+function clearUserBrowserState() {
+  try {
+    const toDelete = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('gst_') || k.startsWith('freegstbill_') || k === 'fgsb_previewCollapsed' || k === ACTIVE_UID_KEY)) {
+        toDelete.push(k);
+      }
+    }
+    toDelete.forEach((k) => localStorage.removeItem(k));
+    sessionStorage.removeItem('gst_currentView');
+  } catch { /* ignore */ }
+}
+
+async function syncUserPrefsOnLogin(uid) {
+  try {
+    const prevUid = localStorage.getItem(ACTIVE_UID_KEY);
+    if (prevUid !== uid) {
+      clearUserBrowserState();
+      const snap = await getDoc(doc(db, 'users', uid, 'meta', 'localPrefs'));
+      if (snap.exists()) {
+        const map = snap.data()?.value;
+        if (map && typeof map === 'object') {
+          for (const [k, v] of Object.entries(map)) {
+            if (typeof v === 'string') localStorage.setItem(k, v);
+          }
+        }
+      }
+      localStorage.setItem(ACTIVE_UID_KEY, uid);
+    }
+  } catch { /* offline or blocked storage */ }
+}
+
+async function ensureDemoDataSeeded(uid) {
+  try {
+    const markerRef = doc(db, 'users', uid, 'meta', 'demoSeeded');
+    const markerSnap = await getDoc(markerRef);
+    if (markerSnap.exists() && markerSnap.data()?.value) return;
+    const billsSnap = await getDocs(query(collection(db, 'users', uid, 'bills'), limit(1)));
+    if (billsSnap.empty) {
+      await seedDemoData();
+    }
+    await setDoc(markerRef, { value: true, updatedAt: new Date().toISOString() });
+  } catch { /* ignore if Firestore rules not published yet */ }
+}
+
 export default function AuthGate({ children }) {
   const [user, setUser] = useState(undefined); // undefined = loading
+  const [prefsReady, setPrefsReady] = useState(false);
   const [mode, setMode] = useState('login'); // 'login' | 'signup' | 'reset'
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -69,26 +119,40 @@ export default function AuthGate({ children }) {
   const [info, setInfo] = useState('');
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser || null);
-      if (firebaseUser) {
-        setDoc(
-          doc(db, 'users', firebaseUser.uid),
-          {
-            uid: firebaseUser.uid,
-            email: firebaseUser.email || '',
-            displayName: firebaseUser.displayName || '',
-            lastLoginAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch(() => {});
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+      if (!firebaseUser) {
+        setPrefsReady(false);
+        setUser(null);
+        return;
       }
+      setPrefsReady(false);
+      setUser(firebaseUser);
+      await syncUserPrefsOnLogin(firebaseUser.uid);
+      await ensureDemoDataSeeded(firebaseUser.uid);
+      if (!active) return;
+      setPrefsReady(true);
+      setDoc(
+        doc(db, 'users', firebaseUser.uid),
+        {
+          uid: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          displayName: firebaseUser.displayName || '',
+          lastLoginAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const signOutUser = async () => {
     await signOut(auth);
+    clearUserBrowserState();
   };
 
   const resetMessages = () => {
@@ -174,7 +238,7 @@ export default function AuthGate({ children }) {
     }
   };
 
-  if (user === undefined) {
+  if (user === undefined || (user && !prefsReady)) {
     return (
       <div
         style={{
@@ -204,7 +268,11 @@ export default function AuthGate({ children }) {
   }
 
   if (user) {
-    return <AuthContext.Provider value={{ user, signOutUser }}>{children}</AuthContext.Provider>;
+    return (
+      <AuthContext.Provider value={{ user, signOutUser }}>
+        <div key={user.uid}>{children}</div>
+      </AuthContext.Provider>
+    );
   }
 
   const inputWrap = {

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Ban, Undo2, Eye, QrCode, Upload } from 'lucide-react';
+import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Ban, Undo2, Eye, QrCode, Upload, Database } from 'lucide-react';
 import HelpButton from './HelpButton';
 import { getAllBills, saveBill, getAllProducts, applyStockChanges, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, getAllReceipts, markSavedPdfCancelled, getEnabledModules } from '../store';
 import { formatCurrency, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, salesSign, isCancelledBill, markPaidPatch, markUnpaidPatch, stockEffect, appliedStock, stockDelta, SALES_INVOICE_TYPES, localToday, amountDue, paymentStatusFor, isModuleEnabled, TDS_SECTIONS, findLowStock, trackedStock } from '../utils';
@@ -8,6 +8,7 @@ import { withClientTds } from '../utils/tdsTcs';
 import { prepareEInvoices, parseIrpResponse, matchIrnEntries, downloadJson, einvoiceFileName } from '../utils/einvoice';
 import { EInvoiceReport } from './EInvoiceModal';
 import { openWhatsAppShare, openEmailShare, buildReceiptShareMessage } from '../utils/share';
+import { seedDemoData } from '../utils/sampleData';
 import PageHeader from './PageHeader';
 import LockButton from './LockButton';
 import ActionsMenu from './ActionsMenu';
@@ -265,6 +266,23 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
   // Anything that cannot be attributed to a business is SHOWN, never hidden.
   // See belongsToProfile() in utils.js for why that matters here.
   const [allBills, setBills] = useState([]);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const handleLoadDemoData = async () => {
+    setSeedingDemo(true);
+    try {
+      await seedDemoData();
+      await loadBills();
+      getProfile().then(p => setProfileState(p)).catch(() => {});
+      getAllClients().then(c => setClients(c)).catch(() => {});
+      getAllProducts().then(p => setProductCount(p.length)).catch(() => {});
+      toast('Demo data added across Dashboard, Products, Clients, Receipts, Expenses, Purchases & Cash Book!', 'success');
+    } catch (err) {
+      toast(err?.code === 'permission-denied' ? 'Firestore permission denied — publish firestore.rules in Firebase Console' : (err?.message || 'Failed to add demo data'), 'error');
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
   const [profileState, setProfileState] = useState(null);
 
   // v1.10.65 — requested (#58 item 1, @sangwanmail-eng): "Dashboard should
@@ -494,8 +512,8 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
 
       // Headline totals are derived from the business-filtered list (`stats`).
       setBills(data);
-    } catch {
-      toast('Failed to load invoices', 'error');
+    } catch (err) {
+      toast(`Failed to load invoices (${err?.code || 'permission-denied'}) — publish firestore.rules in Firebase Console`, 'error');
     }
   };
 
@@ -1439,6 +1457,10 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
         subtitle="Overview of your invoices"
         meta={`${bills.length} invoice${bills.length === 1 ? '' : 's'}`}>
         <LockButton />
+        <button type="button" className="btn btn-secondary" onClick={handleLoadDemoData} disabled={seedingDemo}
+          title="Populate sample business profile, products, clients, invoices, receipts, expenses, purchases & cash book">
+          <Database size={16} /> {seedingDemo ? 'Adding Demo…' : 'Load Demo Data'}
+        </button>
         <BulkCsvImport kind="sales" onDone={loadBills} />
         {einvoiceOn && (
           <>

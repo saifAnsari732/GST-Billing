@@ -9,6 +9,7 @@ import { logProblem } from './utils/problemLog';
 import {
   getCloudUid,
   fsGetAll,
+  fsGetDoc,
   fsSaveDoc,
   fsDeleteDoc,
   fsGetMeta,
@@ -60,6 +61,12 @@ async function apiFetch(url, options = {}) {
 export const getLockStatus = () => apiFetch(`${API}/lock`);
 export const verifyPin = (pin) => apiFetch(`${API}/lock/verify`, { method: 'POST', body: JSON.stringify({ pin }) });
 export const setLockPin = (pin, currentPin) => apiFetch(`${API}/lock/set`, { method: 'POST', body: JSON.stringify({ pin, currentPin }) });
+
+export const getMetaValue = async (key) => {
+  if (getCloudUid()) return fsGetMeta(key);
+  const res = await apiFetch(`${API}/meta/${encodeURIComponent(key)}`);
+  return res?.value ?? null;
+};
 
 // ---- Invoice Number Settings ----
 const DEFAULT_INV_SETTINGS = {
@@ -415,11 +422,27 @@ export const getAllProductions = async () => {
   return apiFetch(`${API}/productions`);
 };
 export const saveProduction = async (entry) => {
-  if (getCloudUid()) return fsSaveDoc('productions', entry);
+  if (getCloudUid()) {
+    const saved = await fsSaveDoc('productions', entry);
+    if (entry?.stockApplied && Object.keys(entry.stockApplied).length) {
+      await applyStockChanges(entry.stockApplied);
+    }
+    return saved;
+  }
   return apiFetch(`${API}/productions`, { method: 'POST', body: JSON.stringify(entry) });
 };
 export const deleteProduction = async (id) => {
-  if (getCloudUid()) return fsDeleteDoc('productions', id);
+  if (getCloudUid()) {
+    const existing = await fsGetDoc('productions', id);
+    if (existing?.stockApplied && Object.keys(existing.stockApplied).length) {
+      const reversed = {};
+      for (const [pid, delta] of Object.entries(existing.stockApplied)) {
+        reversed[pid] = -(Number(delta) || 0);
+      }
+      await applyStockChanges(reversed);
+    }
+    return fsDeleteDoc('productions', id);
+  }
   return apiFetch(`${API}/productions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };
 

@@ -7,7 +7,7 @@
 // same ones the editor and the server's recurring invoices use.
 import { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
 import { Hash, Save } from 'lucide-react';
-import { getInvoiceNumberSettings, saveInvoiceNumberSettings, getNumberSeriesMap, saveNumberSeriesMap } from '../store';
+import { getInvoiceNumberSettings, saveInvoiceNumberSettings, getNumberSeriesMap, saveNumberSeriesMap, getMetaValue } from '../store';
 import {
   getFinancialYearLabel, nextCounterValue, MAX_START_NUMBER, DEFAULT_NUMBER_SETTINGS,
   formatDocNumber, counterKeyFor, ownPrefixProblem, numberFormatProblem,
@@ -53,8 +53,8 @@ const InvoiceNumberSettings = forwardRef(function InvoiceNumberSettings(
   // and the "are you sure" before jumping forward.
   useEffect(() => {
     const key = scope === 'own' ? counterKeyFor('INV', { own: true }, businessKey) : `counter_${override || 'INV'}`;
-    fetch(`/api/meta/${encodeURIComponent(key)}`)
-      .then((r) => r.json()).then((j) => setCounter(Number(j?.value) || 0)).catch(() => {});
+    getMetaValue(key).then((val) => setCounter(Number(val) || 0)).catch(() => {});
+
   }, [scope, businessKey, override]);
 
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);

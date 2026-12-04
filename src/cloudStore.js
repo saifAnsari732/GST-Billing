@@ -23,6 +23,8 @@ const requireUid = () => {
 
 const safeMetaId = (key) => encodeURIComponent(String(key || 'default'));
 
+const OPTIONAL_STRING_FIELDS = new Set(['name', 'notes', 'email', 'displayName', 'photoURL']);
+
 export function stripUndefined(val) {
   if (val === undefined) return undefined;
   if (val === null || typeof val !== 'object') return val;
@@ -32,6 +34,7 @@ export function stripUndefined(val) {
   const out = {};
   for (const [k, v] of Object.entries(val)) {
     if (v === undefined) continue;
+    if (v === null && OPTIONAL_STRING_FIELDS.has(k)) continue;
     const cleaned = stripUndefined(v);
     if (cleaned !== undefined) out[k] = cleaned;
   }
@@ -49,6 +52,12 @@ export async function fsGetAll(colName) {
   const uid = requireUid();
   const snap = await getDocs(collection(db, 'users', uid, colName));
   return snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+}
+
+export async function fsGetDoc(colName, id) {
+  const uid = requireUid();
+  const snap = await getDoc(doc(db, 'users', uid, colName, String(id)));
+  return snap.exists() ? { ...snap.data(), id: snap.id } : null;
 }
 
 export async function fsSaveDoc(colName, item) {
